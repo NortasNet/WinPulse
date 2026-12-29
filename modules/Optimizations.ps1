@@ -31,6 +31,9 @@ function Get-WinPulseTweaks {
         [pscustomobject]@{ Id = 'P6'; Category = 'Питание и отклик'; Risk = 'БЕЗОПАСНО'; Reboot = $true;  Name = 'Отключить фоновую запись Game DVR'; Desc = 'Отключает AppCaptureEnabled и политику AllowGameDVR для ровного FPS и меньшей нагрузки на диск.' }
         [pscustomobject]@{ Id = 'P7'; Category = 'Питание и отклик'; Risk = 'БЕЗОПАСНО'; Reboot = $false; Name = 'Завершить очередь .NET (ngen)'; Desc = 'Сразу докомпилирует очередь сборок, чтобы mscorsvw.exe не тормозил загрузку Windows.' }
 
+        # --- GPU ---
+        [pscustomobject]@{ Id = 'G1'; Category = 'Видеокарта (GPU)'; Risk = 'СРЕДНЕ'; Reboot = $true; Name = 'Аппаратное планирование GPU (HAGS)'; Desc = 'Переключает HwSchMode (2=ВКЛ / 1=ВЫКЛ): часто снижает задержки и нагрузку CPU в играх (нужна перезагрузка).' }
+
         # --- REPAIR ---
         [pscustomobject]@{ Id = 'S1'; Category = 'Ремонт системы'; Risk = 'БЕЗОПАСНО'; Reboot = $false; Name = 'Быстрая проверка DISM (/CheckHealth)'; Desc = 'Только чтение (~2 сек): проверяет, не повреждено ли хранилище компонентов Windows.' }
         [pscustomobject]@{ Id = 'S2'; Category = 'Ремонт системы'; Risk = 'СРЕДНЕ';    Reboot = $true;  Name = 'Восстановление DISM + SFC (живой вывод)'; Desc = 'Запускает DISM /RestoreHealth и sfc /scannow с живыми процентами (может занять 10–30 мин).' }
@@ -320,6 +323,27 @@ function Invoke-WinPulseTweak {
             Write-Host '    Выполняю ngen executeQueuedItems (1–5 мин)...' -ForegroundColor DarkGray
             & $ngens[0].FullName executeQueuedItems | Out-Null
             return '[OK] Очередь оптимизации .NET (mscorsvw) завершена.'
+        }
+        'G1' {
+            $gKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+            $cur = $null
+            if (Test-Path -LiteralPath $gKey) {
+                $k = Get-Item -LiteralPath $gKey -ErrorAction SilentlyContinue
+                if ($k -and ($k.GetValueNames() -contains 'HwSchMode')) { $cur = $k.GetValue('HwSchMode') }
+            }
+            $curText = switch ($cur) { 2 { 'ВКЛ (2)' } 1 { 'ВЫКЛ (1)' } default { 'по умолчанию' } }
+            Write-Host "    Сейчас HAGS (HwSchMode) = $curText." -ForegroundColor Cyan
+            $ans = Read-Host '    [1] Включить (2)  [2] Выключить (1)  [0] Пропустить'
+            if ($ans -eq '1') {
+                if (-not (Test-Path -LiteralPath $gKey)) { New-Item -Path $gKey -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $gKey -Name 'HwSchMode' -Type DWord -Value 2 -ErrorAction Stop
+                return '[OK] HAGS включено (HwSchMode=2, нужна перезагрузка).'
+            } elseif ($ans -eq '2') {
+                if (-not (Test-Path -LiteralPath $gKey)) { New-Item -Path $gKey -Force | Out-Null }
+                Set-ItemProperty -LiteralPath $gKey -Name 'HwSchMode' -Type DWord -Value 1 -ErrorAction Stop
+                return '[OK] HAGS выключено (HwSchMode=1, нужна перезагрузка).'
+            }
+            return '[ОТМЕНЕНО] HAGS без изменений.'
         }
         'S1' {
             Write-Host '    Запуск DISM /CheckHealth...' -ForegroundColor DarkGray

@@ -15,6 +15,7 @@ $script:ManagedRegistryValues = @(
     @{ Id = 'GameDVR_Capture'; Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR';      Name = 'AppCaptureEnabled' }
     @{ Id = 'MenuShowDelay';   Path = 'HKCU:\Control Panel\Desktop';                                  Name = 'MenuShowDelay' }
     @{ Id = 'Transparency';    Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Name = 'EnableTransparency' }
+    @{ Id = 'HwSchMode';       Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers';       Name = 'HwSchMode' }
 )
 
 $script:StartupRunPaths = @(

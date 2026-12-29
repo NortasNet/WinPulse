@@ -1,7 +1,8 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    WinPulse — интерактивная диагностика, безопасная оптимизация Windows 10/11 и откат параметров.
+    WinPulse v1.1 — полная диагностика ПК (CPU, GPU, ОЗУ, диски, сеть, загрузка),
+    безопасная выборочная оптимизация и откат параметров для Windows 10/11.
 .PARAMETER DiagnoseOnly
     Запустить только безопасную диагностику (без изменений и меню).
 .PARAMETER IncludeDismCheck
@@ -33,8 +34,8 @@ function Write-Banner {
     if (-not $DiagnoseOnly) { try { Clear-Host } catch { } }
     Write-Host ''
     Write-Host '  ╔══════════════════════════════════════════════════════════════╗' -ForegroundColor DarkCyan
-    Write-Host '  ║  WinPulse  v1.0  —  Диагностика, оптимизация и откат ПК      ║' -ForegroundColor Cyan
-    Write-Host '  ║  Безопасные обратимые настройки  |  Windows 10 / 11          ║' -ForegroundColor DarkGray
+    Write-Host '  ║  WinPulse  v1.1  —  Диагностика, оптимизация и откат ПК      ║' -ForegroundColor Cyan
+    Write-Host '  ║  CPU • GPU • ОЗУ • Диски • Сеть  |  Windows 10 / 11          ║' -ForegroundColor DarkGray
     Write-Host '  ╚══════════════════════════════════════════════════════════════╝' -ForegroundColor DarkCyan
     if (-not $script:IsAdmin) {
         Write-Host '  [!] Запущено БЕЗ прав администратора: диагностика доступна, но часть' -ForegroundColor Yellow
@@ -62,21 +63,70 @@ function Write-Bar {
 
 function Show-DiagnosticsSummary {
     param($Diag)
+    $scoreColor = if ($Diag.HealthScore -ge 80) { 'Green' } elseif ($Diag.HealthScore -ge 55) { 'Yellow' } else { 'Red' }
     Write-Host "  ── СВОДКА СИСТЕМЫ ($($Diag.Timestamp)) ────────────────────────────" -ForegroundColor DarkCyan
-    Write-Host "  ОС:   $($Diag.OS)" -ForegroundColor Gray
-    Write-Host "  CPU:  $($Diag.CPU)" -ForegroundColor Gray
-    Write-Host "  Аптайм: $($Diag.UptimeHours) ч  |  Системный диск: $($Diag.SysDiskMedia)  |  DISM: $($Diag.DismStatus)" -ForegroundColor Gray
-    Write-Host ''
+    Write-Host ("  Оценка ПК: {0}/100" -f $Diag.HealthScore) -ForegroundColor $scoreColor -NoNewline
+    $pbText = if ($Diag.PendingRebootReasons.Count -gt 0) { "Ожидает перезагрузку ($($Diag.PendingRebootReasons -join ','))" } else { 'ок' }
+    Write-Host ("   |   Аптайм: {0} ч   |   Перезагрузка: {1}" -f $Diag.UptimeHours, $pbText) -ForegroundColor Gray
+    Write-Host "  ОС:    $($Diag.OS)  |  DISM: $($Diag.DismStatus)" -ForegroundColor Gray
+    $lapText = if ($Diag.Board.IsLaptop -and $null -ne $Diag.Board.BatteryPct) { "  |  Батарея: $($Diag.Board.BatteryPct)%" } else { '' }
+    $boardLine = ("$($Diag.Board.Manufacturer) $($Diag.Board.Product)").Trim()
+    if ([string]::IsNullOrWhiteSpace($boardLine)) { $boardLine = 'n/a' }
+    Write-Host "  Плата: $boardLine  |  BIOS: $($Diag.Board.BiosVersion) ($($Diag.Board.BiosDate))$lapText" -ForegroundColor DarkGray
 
+    Write-Host ''
+    Write-Host '  ── ПРОЦЕССОР (CPU) ────────────────────────────────────────────' -ForegroundColor DarkCyan
+    Write-Host ("  {0}" -f $Diag.CPU.Name) -ForegroundColor White
+    $virtText = if ($Diag.CPU.Virtualization) { 'ВКЛ' } else { 'ВЫКЛ' }
+    Write-Host ("  Ядра/потоки: {0}/{1}  |  Частота: {2}/{3} МГц  |  L3: {4} МБ  |  Виртуализация: {5}" -f $Diag.CPU.Cores, $Diag.CPU.Threads, $Diag.CPU.CurrentMHz, $Diag.CPU.BaseMHz, $Diag.CPU.L3CacheMB, $virtText) -ForegroundColor Gray
+    Write-Bar -Label 'CPU сейчас' -Percent $Diag.CPU.LoadPct
+    if ($Diag.TopCpu.Count -gt 0) {
+        $cTop = ($Diag.TopCpu | Where-Object { $_.CpuPct -gt 0 } | Select-Object -First 4 | ForEach-Object { "$($_.Name) $($_.CpuPct)%" }) -join ' | '
+        if ($cTop) { Write-Host "  Топ CPU: $cTop" -ForegroundColor DarkGray }
+    }
+
+    Write-Host ''
+    Write-Host '  ── ВИДЕОКАРТА (GPU) ───────────────────────────────────────────' -ForegroundColor DarkCyan
+    if ($Diag.GPUs.Count -eq 0) {
+        Write-Host '  (не обнаружена)' -ForegroundColor DarkGray
+    } else {
+        foreach ($g in $Diag.GPUs) {
+            $hz = if ($null -ne $g.RefreshHz) { "$($g.RefreshHz) Гц" } else { 'n/a' }
+            $gc = if ($g.IsBasicAdapter) { 'Red' } else { 'White' }
+            Write-Host ("  • {0}  ({1} ГБ VRAM)  |  {2} @ {3}" -f $g.Name, $g.VramGB, $g.Resolution, $hz) -ForegroundColor $gc
+            Write-Host ("    Драйвер: {0} ({1})  |  HAGS: {2}" -f $g.DriverVersion, $g.DriverDate, $Diag.HagsStatus) -ForegroundColor DarkGray
+        }
+    }
+
+    Write-Host ''
+    Write-Host '  ── ОПЕРАТИВНАЯ ПАМЯТЬ (ОЗУ) ───────────────────────────────────' -ForegroundColor DarkCyan
     $mcText = if ($null -eq $Diag.MemoryCompression) { 'n/a' } elseif ($Diag.MemoryCompression) { 'ВКЛ' } else { 'ВЫКЛ' }
     Write-Bar -Label 'ОЗУ занято' -Percent $Diag.UsedRamPct -Suffix "($($Diag.FreeRamGB) ГБ свободно из $($Diag.TotalRamGB) ГБ, сжатие=$mcText)"
+    if ($Diag.RamSticks.Count -gt 0) {
+        $slotsText = if ($Diag.RamTotalSlots -gt 0) { "$($Diag.RamSticks.Count)/$($Diag.RamTotalSlots) слотов" } else { "$($Diag.RamSticks.Count) планок" }
+        $chText = if ($Diag.RamTotalSlots -ge 2 -and $Diag.RamSticks.Count -eq 1) { ' [ОДНОКАНАЛ!]' } elseif ($Diag.RamSticks.Count -ge 2) { ' [многоканал]' } else { '' }
+        Write-Host "  Модули: $slotsText$chText" -ForegroundColor $(if ($chText -like '*ОДНОКАНАЛ*') { 'Yellow' } else { 'Gray' })
+        foreach ($st in $Diag.RamSticks) {
+            Write-Host ("    • {0}: {1} ГБ {2}  |  {3} МГц (номинал {4} МГц)  {5}" -f $st.Slot, $st.SizeGB, $st.Type, $st.ActualMHz, $st.RatedMHz, $st.Manufacturer) -ForegroundColor DarkGray
+        }
+    }
+    if ($Diag.Pagefiles.Count -gt 0) {
+        $pfMode = if ($Diag.AutoPagefile) { 'авто' } else { 'фикс.' }
+        foreach ($pf in $Diag.Pagefiles) {
+            Write-Host ("  Подкачка ({0}, {1}): выделено {2} МБ, сейчас {3} МБ, пик {4} МБ" -f $pf.Name, $pfMode, $pf.AllocatedMB, $pf.CurrentUsageMB, $pf.PeakUsageMB) -ForegroundColor DarkGray
+        }
+    }
+    if ($Diag.TopRam.Count -gt 0) {
+        $rTop = ($Diag.TopRam | Select-Object -First 4 | ForEach-Object { "$($_.Name) $($_.RAM_MB)МБ" }) -join ' | '
+        Write-Host "  Топ ОЗУ: $rTop" -ForegroundColor DarkGray
+    }
+
+    Write-Host ''
+    Write-Host '  ── ДИСКИ, SMART И МЕСТО ───────────────────────────────────────' -ForegroundColor DarkCyan
     foreach ($v in $Diag.Volumes) {
         $usedPct = 100 - $v.FreePct
         Write-Bar -Label "Диск $($v.DriveLetter):" -Percent $usedPct -Suffix "($($v.FreeGB) ГБ свободно из $($v.SizeGB) ГБ)"
     }
-
-    Write-Host ''
-    Write-Host '  ── ДИСКИ И SMART ──────────────────────────────────────────────' -ForegroundColor DarkCyan
     foreach ($d in $Diag.Disks) {
         $temp = if ($null -ne $d.Temperature) { "$($d.Temperature)C" } else { 'n/a' }
         $hrs  = if ($null -ne $d.PowerOnHours) { "$($d.PowerOnHours)ч" } else { 'n/a' }
@@ -85,26 +135,30 @@ function Show-DiagnosticsSummary {
         Write-Host ("  • {0} ({1}/{2}, {3} ГБ)  Health={4}  Temp={5}  Наработка={6}" -f $d.FriendlyName, $d.MediaType, $d.BusType, $d.SizeGB, $d.HealthStatus, $temp, $hrs) -ForegroundColor $hc
         Write-Host ("    Макс. задержки: {0}" -f $lat) -ForegroundColor DarkGray
     }
-
-    if ($Diag.BootStats.Count -gt 0) {
-        $b = $Diag.BootStats[0]
-        Write-Host ''
-        Write-Host ("  Последняя загрузка ({0}): всего {1} сек (до стола: {2} сек, после: {3} сек)" -f $b.Time, $b.BootSec, $b.MainSec, $b.PostSec) -ForegroundColor Gray
-    }
-
-    if ($Diag.TopRam.Count -gt 0) {
-        $rTop = ($Diag.TopRam | Select-Object -First 4 | ForEach-Object { "$($_.Name) $($_.RAM_MB)МБ" }) -join ' | '
-        Write-Host "  Топ ОЗУ: $rTop" -ForegroundColor DarkGray
-    }
     if ($Diag.DiskPerfSamples.Count -gt 0) {
         foreach ($dp in $Diag.DiskPerfSamples) {
             $dc = if ($dp.DiskTimePct -ge 85) { 'Yellow' } else { 'DarkGray' }
-            Write-Host ("  Диск {0} сейчас: {1}% (очередь {2}, R={3} / W={4} МБ/с)" -f $dp.Name, $dp.DiskTimePct, $dp.QueueLen, $dp.ReadMBs, $dp.WriteMBs) -ForegroundColor $dc
+            Write-Host ("  Активность {0} сейчас: {1}% (очередь {2}, R={3} / W={4} МБ/с)" -f $dp.Name, $dp.DiskTimePct, $dp.QueueLen, $dp.ReadMBs, $dp.WriteMBs) -ForegroundColor $dc
         }
+    }
+    if ($Diag.NetAdapters.Count -gt 0) {
+        Write-Host ''
+        Write-Host '  ── СЕТЬ И ЗАГРУЗКА ────────────────────────────────────────────' -ForegroundColor DarkCyan
+        foreach ($na in $Diag.NetAdapters) {
+            Write-Host ("  Сеть: {0} ({1})  |  Линк: {2}" -f $na.Name, $na.Desc, $na.LinkSpeed) -ForegroundColor Gray
+        }
+    }
+    if ($Diag.BootStats.Count -gt 0) {
+        $b = $Diag.BootStats[0]
+        if ($Diag.NetAdapters.Count -eq 0) {
+            Write-Host ''
+            Write-Host '  ── ЗАГРУЗКА WINDOWS ───────────────────────────────────────────' -ForegroundColor DarkCyan
+        }
+        Write-Host ("  Последний старт ({0}): всего {1} сек (до стола: {2} сек, после: {3} сек)" -f $b.Time, $b.BootSec, $b.MainSec, $b.PostSec) -ForegroundColor Gray
     }
 
     Write-Host ''
-    Write-Host '  ── ЧТО НАЙДЕНО ────────────────────────────────────────────────' -ForegroundColor DarkCyan
+    Write-Host '  ── НАЙДЕННЫЕ ПРОБЛЕМЫ И СОВЕТЫ ────────────────────────────────' -ForegroundColor DarkCyan
     foreach ($f in $Diag.Findings) {
         $col = switch ($f.Severity) {
             'CRIT' { 'Red' }
@@ -118,14 +172,69 @@ function Show-DiagnosticsSummary {
             'INFO' { '[СОВЕТ]' }
             default { '[ОК]   ' }
         }
-        $fixHint = if ($f.FixIds.Count -gt 0) { " -> можно исправить: $($f.FixIds -join ', ')" } else { '' }
+        $fixHint = if ($f.FixIds.Count -gt 0) { " -> авто-фикс: $($f.FixIds -join ', ')" } else { '' }
         Write-Host "  $tag [$($f.Area)] $($f.Message)$fixHint" -ForegroundColor $col
     }
     if ($Diag.RecommendedIds.Count -gt 0) {
         Write-Host ''
-        Write-Host "  Рекомендуемые пункты для этого ПК: $($Diag.RecommendedIds -join ', ')" -ForegroundColor Green
+        Write-Host "  Безопасные авто-советы (можно применить одной кнопкой): $($Diag.RecommendedIds -join ', ')" -ForegroundColor Green
+    }
+    $manualOnly = @($Diag.SuggestedIds | Where-Object { $Diag.RecommendedIds -notcontains $_ })
+    if ($manualOnly.Count -gt 0) {
+        Write-Host "  Дополнительные интерактивные пункты (в ручном выборе): $($manualOnly -join ', ')" -ForegroundColor DarkGray
     }
     Write-Host ''
+}
+
+function Invoke-RunTweakBatch {
+    param([string[]]$SelectedIds)
+    if (-not $script:IsAdmin) {
+        Write-Host '  [!] Для применения оптимизаций перезапустите WinPulse от имени администратора.' -ForegroundColor Red
+        Read-Host '  Нажмите Enter'
+        return
+    }
+    if ($SelectedIds.Count -eq 0) {
+        Write-Host '  Нет пунктов для применения.' -ForegroundColor Yellow
+        Read-Host '  Нажмите Enter'
+        return
+    }
+
+    $tweaks = @(Get-WinPulseTweaks)
+    Write-Host ''
+    Write-Host "  Будут применены пункты: $($SelectedIds -join ', ')" -ForegroundColor Cyan
+    $confirm = Read-Host '  Перед применением создастся JSON-снимок для отката. Продолжить? [y/N]'
+    if ($confirm -notin @('y', 'Y', 'д', 'Д', 'yes')) { return }
+
+    $label = "Auto before: $($SelectedIds -join ',')"
+    $snap = New-WinPulseSnapshot -RootDir $script:RootDir -Label $label
+    Write-Host "  [БЭКАП] Снимок параметров сохранён: $($snap.FileName)" -ForegroundColor Green
+
+    $rpAns = Read-Host '  Также попытаться создать точку восстановления Windows? [y/N]'
+    if ($rpAns -in @('y', 'Y', 'д', 'Д', 'yes')) {
+        $rp = New-WindowsRestorePointSafe -Description "WinPulse before $($SelectedIds -join ',')"
+        Write-Host "  [ВОССТ.] $($rp.Message)" -ForegroundColor $(if ($rp.Success) { 'Green' } else { 'Yellow' })
+    }
+
+    Write-Host ''
+    foreach ($id in $SelectedIds) {
+        $tw = $tweaks | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+        if (-not $tw) { continue }
+        Write-Host "  >>> [$id] $($tw.Name)" -ForegroundColor Cyan
+        try {
+            $res = Invoke-WinPulseTweak -Id $id -Diag $script:CurrentDiag
+            Write-Host "      $res" -ForegroundColor $(if ($res -like '[OK]*') { 'Green' } elseif ($res -like '[ОШИБКА]*') { 'Red' } else { 'Yellow' })
+            if ($tw.Reboot -and $res -like '[OK]*') { $script:RebootNeeded = $true }
+        } catch {
+            Write-Host "      [ОШИБКА] $($_.Exception.Message)" -ForegroundColor Red
+        }
+    }
+
+    Write-Host ''
+    Write-Host '  Готово! Вернуть прежние значения можно в меню «Снимки и откат».' -ForegroundColor Green
+    if ($script:RebootNeeded) {
+        Write-Host '  Рекомендуется перезагрузить компьютер, чтобы изменения полностью вступили в силу.' -ForegroundColor Magenta
+    }
+    Read-Host '  Нажмите Enter'
 }
 
 function Invoke-ApplyTweaksMenu {
@@ -141,6 +250,7 @@ function Invoke-ApplyTweaksMenu {
 
     $tweaks = @(Get-WinPulseTweaks)
     $recSet = @($script:CurrentDiag.RecommendedIds)
+    $sugSet = @($script:CurrentDiag.SuggestedIds)
 
     Write-Banner
     Write-Host '  ── ВЫБОР ОПТИМИЗАЦИЙ (каждая обратима через снимок) ──────────' -ForegroundColor DarkCyan
@@ -152,18 +262,19 @@ function Invoke-ApplyTweaksMenu {
             $lastCat = $t.Category
         }
         $isRec = $recSet -contains $t.Id
-        $recTag = if ($isRec) { ' ★РЕК' } else { '' }
+        $isSug = $sugSet -contains $t.Id
+        $tag = if ($isRec) { ' ★АВТО-РЕК' } elseif ($isSug) { ' •СОВЕТ' } else { '' }
         $riskCol = if ($t.Risk -eq 'БЕЗОПАСНО') { 'Green' } else { 'Yellow' }
         $rbTag = if ($t.Reboot) { ' (перезагрузка)' } else { '' }
         Write-Host ("  {0,-3}" -f $t.Id) -NoNewline -ForegroundColor Cyan
         Write-Host (" [{0}]" -f $t.Risk) -NoNewline -ForegroundColor $riskCol
-        Write-Host (" {0}{1}{2}" -f $t.Name, $rbTag, $recTag) -ForegroundColor $(if ($isRec) { 'Green' } else { 'Gray' })
+        Write-Host (" {0}{1}{2}" -f $t.Name, $rbTag, $tag) -ForegroundColor $(if ($isRec) { 'Green' } elseif ($isSug) { 'Yellow' } else { 'Gray' })
         Write-Host ("      {0}" -f $t.Desc) -ForegroundColor DarkGray
     }
 
     Write-Host ''
-    Write-Host '  Введите ID через запятую (пример: D1,D2,D3,R4,P4)' -ForegroundColor White
-    Write-Host '  Или: R = все ★РЕК для этого ПК  |  S = все безопасные базовые  |  0 = назад' -ForegroundColor DarkGray
+    Write-Host '  Введите ID через запятую (пример: D1,D2,D3,R4,P4,G1)' -ForegroundColor White
+    Write-Host '  Или: R = все ★АВТО-РЕК  |  S = базовый безопасный набор  |  0 = назад' -ForegroundColor DarkGray
     $raw = Read-Host '  Ваш выбор'
     if ([string]::IsNullOrWhiteSpace($raw) -or $raw.Trim() -eq '0') { return }
 
@@ -183,47 +294,52 @@ function Invoke-ApplyTweaksMenu {
         $selectedIds = @($selectedIds | Select-Object -Unique)
     }
 
-    if ($selectedIds.Count -eq 0) {
-        Write-Host '  Ничего не выбрано.' -ForegroundColor Yellow
-        Read-Host '  Нажмите Enter'
-        return
-    }
+    Invoke-RunTweakBatch -SelectedIds $selectedIds
+}
 
-    Write-Host ''
-    Write-Host "  Будут применены пункты: $($selectedIds -join ', ')" -ForegroundColor Cyan
-    $confirm = Read-Host '  Перед применением создастся JSON-снимок для отката. Продолжить? [y/N]'
-    if ($confirm -notin @('y', 'Y', 'д', 'Д', 'yes')) { return }
+function Invoke-PostDiagnosticsActions {
+    while ($true) {
+        Write-Host '  ── ЧТО ДЕЛАЕМ ДАЛЬШЕ? ─────────────────────────────────────────' -ForegroundColor DarkCyan
+        if ($script:CurrentDiag.RecommendedIds.Count -gt 0) {
+            Write-Host ("  [A] Применить ВСЕ безопасные советы ({0})" -f ($script:CurrentDiag.RecommendedIds -join ', ')) -ForegroundColor Green
+        } else {
+            Write-Host '  [A] Безопасных авто-советов нет — система уже хорошо настроена' -ForegroundColor DarkGray
+        }
+        Write-Host '  [C] Выбрать вручную, какие пункты применить (вкл. ОЗУ/GPU/Автозагрузку/DISM)'
+        Write-Host '  [S] Сохранить полный отчёт в файл (reports\)'
+        Write-Host '  [M] Вернуться в главное меню'
+        Write-Host '  [Q] Выйти из программы'
+        Write-Host ''
+        $act = (Read-Host '  Ваш выбор').Trim().ToUpperInvariant()
 
-    # Automatic pre-apply snapshot
-    $label = "Auto before: $($selectedIds -join ',')"
-    $snap = New-WinPulseSnapshot -RootDir $script:RootDir -Label $label
-    Write-Host "  [БЭКАП] Снимок параметров сохранён: $($snap.FileName)" -ForegroundColor Green
-
-    $rpAns = Read-Host '  Также попытаться создать точку восстановления Windows? [y/N]'
-    if ($rpAns -in @('y', 'Y', 'д', 'Д', 'yes')) {
-        $rp = New-WindowsRestorePointSafe -Description "WinPulse before $($selectedIds -join ',')"
-        Write-Host "  [ВОССТ.] $($rp.Message)" -ForegroundColor $(if ($rp.Success) { 'Green' } else { 'Yellow' })
-    }
-
-    Write-Host ''
-    foreach ($id in $selectedIds) {
-        $tw = $tweaks | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-        Write-Host "  >>> [$id] $($tw.Name)" -ForegroundColor Cyan
-        try {
-            $res = Invoke-WinPulseTweak -Id $id -Diag $script:CurrentDiag
-            Write-Host "      $res" -ForegroundColor $(if ($res -like '[OK]*') { 'Green' } elseif ($res -like '[ОШИБКА]*') { 'Red' } else { 'Yellow' })
-            if ($tw.Reboot -and $res -like '[OK]*') { $script:RebootNeeded = $true }
-        } catch {
-            Write-Host "      [ОШИБКА] $($_.Exception.Message)" -ForegroundColor Red
+        switch ($act) {
+            'A' {
+                if ($script:CurrentDiag.RecommendedIds.Count -gt 0) {
+                    Invoke-RunTweakBatch -SelectedIds @($script:CurrentDiag.RecommendedIds)
+                } else {
+                    Write-Host '  Нечего автоматически применять.' -ForegroundColor Green
+                    Read-Host '  Нажмите Enter'
+                }
+                return
+            }
+            'C' {
+                Invoke-ApplyTweaksMenu
+                return
+            }
+            'S' {
+                $p = Export-WinPulseReport -Diag $script:CurrentDiag -RootDir $script:RootDir
+                Write-Host "  [OK] Отчёт сохранён: $p" -ForegroundColor Green
+                Write-Host ''
+            }
+            'M' { return }
+            '0' { return }
+            'Q' {
+                Write-Host ''
+                Write-Host '  Пока!' -ForegroundColor DarkGray
+                exit 0
+            }
         }
     }
-
-    Write-Host ''
-    Write-Host '  Готово! Вернуть прежние значения можно в меню «Снимки и откат».' -ForegroundColor Green
-    if ($script:RebootNeeded) {
-        Write-Host '  Рекомендуется перезагрузить компьютер, чтобы изменения полностью вступили в силу.' -ForegroundColor Magenta
-    }
-    Read-Host '  Нажмите Enter'
 }
 
 function Invoke-BackupMenu {
@@ -311,7 +427,7 @@ function Invoke-BackupMenu {
                 Write-Host ''
                 Write-Host '  Что вернуть?' -ForegroundColor White
                 Write-Host '  [1] Всё целиком (службы, реестр, автозагрузка, питание, диск, Defender, память)'
-                Write-Host '  [2] Выборочно (введите через запятую: Services,Registry,Startup,Power,Fsutil,Defender,Memory)'
+                Write-Host '  [2] Выборочно (через запятую: Services,Registry,Startup,Power,Fsutil,Defender,Memory)'
                 $mode = Read-Host '  Выбор'
                 $cats = @('ALL')
                 if ($mode -eq '2') {
@@ -360,11 +476,11 @@ while ($true) {
         $critCount = @($script:CurrentDiag.Findings | Where-Object { $_.Severity -eq 'CRIT' }).Count
         $warnCount = @($script:CurrentDiag.Findings | Where-Object { $_.Severity -eq 'WARN' }).Count
         $infoCount = @($script:CurrentDiag.Findings | Where-Object { $_.Severity -eq 'INFO' }).Count
-        Write-Host "  Последний скан ($($script:CurrentDiag.Timestamp)): КРИТ=$critCount | ВАЖНО=$warnCount | СОВЕТ=$infoCount" -ForegroundColor Gray
+        Write-Host "  Последний скан ($($script:CurrentDiag.Timestamp)): Оценка=$($script:CurrentDiag.HealthScore)/100 | КРИТ=$critCount | ВАЖНО=$warnCount | СОВЕТ=$infoCount" -ForegroundColor Gray
         Write-Host ''
     }
-    Write-Host '  [1] Полная диагностика ПК (диск, ОЗУ, загрузка, службы, SMART)'
-    Write-Host '  [2] Диагностика + проверка DISM /CheckHealth'
+    Write-Host '  [1] Полная диагностика ПК (CPU, GPU, ОЗУ, диски, сеть, загрузка, SMART)'
+    Write-Host '  [2] Полная диагностика + проверка DISM /CheckHealth'
     Write-Host '  [3] Выбрать и применить оптимизации (авто-снимок перед стартом)'
     Write-Host '  [4] Снимки параметров, точка восстановления и откат'
     Write-Host '  [5] Сохранить текстовый отчёт диагностики (reports\)'
@@ -378,14 +494,14 @@ while ($true) {
             $script:CurrentDiag = Invoke-WinPulseDiagnostics
             Write-Host ''
             Show-DiagnosticsSummary -Diag $script:CurrentDiag
-            Read-Host '  Нажмите Enter'
+            Invoke-PostDiagnosticsActions
         }
         '2' {
             Write-Banner
             $script:CurrentDiag = Invoke-WinPulseDiagnostics -IncludeDismCheck
             Write-Host ''
             Show-DiagnosticsSummary -Diag $script:CurrentDiag
-            Read-Host '  Нажмите Enter'
+            Invoke-PostDiagnosticsActions
         }
         '3' {
             Invoke-ApplyTweaksMenu
