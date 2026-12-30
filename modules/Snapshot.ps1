@@ -13,9 +13,15 @@ $script:ManagedRegistryValues = @(
     @{ Id = 'GameDVR_Policy';  Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR';            Name = 'AllowGameDVR' }
     @{ Id = 'GameDVR_User';    Path = 'HKCU:\System\GameConfigStore';                                 Name = 'GameDVR_Enabled' }
     @{ Id = 'GameDVR_Capture'; Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR';      Name = 'AppCaptureEnabled' }
-    @{ Id = 'MenuShowDelay';   Path = 'HKCU:\Control Panel\Desktop';                                  Name = 'MenuShowDelay' }
-    @{ Id = 'Transparency';    Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Name = 'EnableTransparency' }
-    @{ Id = 'HwSchMode';       Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers';       Name = 'HwSchMode' }
+    @{ Id = 'MenuShowDelay';      Path = 'HKCU:\Control Panel\Desktop';                                               Name = 'MenuShowDelay' }
+    @{ Id = 'Transparency';       Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize';      Name = 'EnableTransparency' }
+    @{ Id = 'HwSchMode';          Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers';                    Name = 'HwSchMode' }
+    @{ Id = 'Win32Priority';      Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl';                    Name = 'Win32PrioritySeparation' }
+    @{ Id = 'PowerThrottlingOff'; Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling';              Name = 'PowerThrottlingOff' }
+    @{ Id = 'BgAccessDisabled';   Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications'; Name = 'GlobalUserDisabled' }
+    @{ Id = 'GameBarNexus';       Path = 'HKCU:\SOFTWARE\Microsoft\GameBar';                                          Name = 'UseNexusForGameBarEnabled' }
+    @{ Id = 'GameBarStartup';     Path = 'HKCU:\SOFTWARE\Microsoft\GameBar';                                          Name = 'ShowStartupPanel' }
+    @{ Id = 'NetThrottling';      Path = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'; Name = 'NetworkThrottlingIndex' }
 )
 
 $script:StartupRunPaths = @(
@@ -149,12 +155,37 @@ function Get-HibernateEnabled {
     return $false
 }
 
+function Get-DnsSnapshot {
+    $list = @()
+    try {
+        foreach ($na in @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' -and $_.HardwareInterface })) {
+            $cfg = Get-DnsClientServerAddress -InterfaceIndex $na.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
+            $addrs = if ($cfg -and $cfg.ServerAddresses) { @($cfg.ServerAddresses) } else { @() }
+            $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($na.InterfaceGuid)"
+            $staticNs = ''
+            if (Test-Path -LiteralPath $regPath) {
+                $k = Get-Item -LiteralPath $regPath -ErrorAction SilentlyContinue
+                if ($k -and ($k.GetValueNames() -contains 'NameServer')) {
+                    $staticNs = [string]$k.GetValue('NameServer')
+                }
+            }
+            $list += [ordered]@{
+                InterfaceAlias = [string]$na.Name
+                InterfaceIndex = [int]$na.ifIndex
+                IsStatic       = (-not [string]::IsNullOrWhiteSpace($staticNs))
+                ServerAddresses = $addrs
+            }
+        }
+    } catch { }
+    return @($list)
+}
+
 function Get-FsutilNumericValue {
     param([string]$QueryName)
     try {
         $out = (fsutil behavior query $QueryName 2>&1 | Out-String)
-        $line = ($out -split "`r?`n" | Where-Object { $_ -match '=' } | Select-Object -First 1)
-        if ($line -and $line -match '=\s*(\d+)') {
+        $line = ($out -split "`r?`n" | Where-Object { $_ -match '[=:]\s*\d+' } | Select-Object -First 1)
+        if ($line -and $line -match '[=:]\s*(\d+)') {
             return [int]$matches[1]
         }
     } catch { }
@@ -229,7 +260,11 @@ function New-WinPulseSnapshot {
     $fsutil = [ordered]@{
         DisableLastAccess   = Get-FsutilNumericValue -QueryName 'DisableLastAccess'
         DisableDeleteNotify = Get-FsutilNumericValue -QueryName 'DisableDeleteNotify'
+        Disable8dot3        = Get-FsutilNumericValue -QueryName 'disable8dot3'
     }
+
+    # Network DNS
+    $networkDns = @(Get-DnsSnapshot)
 
     # Defender
     $defenderScanCpu = $null
@@ -272,6 +307,7 @@ function New-WinPulseSnapshot {
         Startup       = $startup
         Power         = $power
         Fsutil        = $fsutil
+        NetworkDns    = $networkDns
         Defender      = [ordered]@{ ScanAvgCPULoadFactor = $defenderScanCpu }
         Memory        = [ordered]@{ MemoryCompression = $memComp }
         Pagefile      = [ordered]@{
@@ -383,6 +419,27 @@ function Compare-WinPulseSnapshot {
     $curLastAcc = Get-FsutilNumericValue -QueryName 'DisableLastAccess'
     if ($null -ne $SnapshotData.Fsutil.DisableLastAccess -and $null -ne $curLastAcc -and [int]$curLastAcc -ne [int]$SnapshotData.Fsutil.DisableLastAccess) {
         $diffs += [pscustomobject]@{ Category = 'Диск'; Key = 'DisableLastAccess'; Saved = "$($SnapshotData.Fsutil.DisableLastAccess)"; Current = "$curLastAcc" }
+    }
+    if ($SnapshotData.Fsutil.PSObject.Properties['Disable8dot3'] -and $null -ne $SnapshotData.Fsutil.Disable8dot3) {
+        $cur83 = Get-FsutilNumericValue -QueryName 'disable8dot3'
+        if ($null -ne $cur83 -and [int]$cur83 -ne [int]$SnapshotData.Fsutil.Disable8dot3) {
+            $diffs += [pscustomobject]@{ Category = 'Диск'; Key = 'Disable8dot3'; Saved = "$($SnapshotData.Fsutil.Disable8dot3)"; Current = "$cur83" }
+        }
+    }
+
+    # Network DNS
+    if ($SnapshotData.PSObject.Properties['NetworkDns'] -and $SnapshotData.NetworkDns) {
+        $curDns = @(Get-DnsSnapshot)
+        foreach ($sd in @($SnapshotData.NetworkDns)) {
+            $cd = $curDns | Where-Object { $_.InterfaceAlias -eq $sd.InterfaceAlias } | Select-Object -First 1
+            if ($cd) {
+                $sStr = if ([bool]$sd.IsStatic) { (@($sd.ServerAddresses) -join ',') } else { 'DHCP' }
+                $cStr = if ([bool]$cd.IsStatic) { (@($cd.ServerAddresses) -join ',') } else { 'DHCP' }
+                if ($sStr -ne $cStr) {
+                    $diffs += [pscustomobject]@{ Category = 'Сеть'; Key = "DNS ($($sd.InterfaceAlias))"; Saved = $sStr; Current = $cStr }
+                }
+            }
+        }
     }
 
     # Defender
@@ -530,6 +587,32 @@ function Restore-WinPulseSnapshot {
                 $log.Add("[OK] DisableLastAccess = $($SnapshotData.Fsutil.DisableLastAccess)")
             } catch {
                 $log.Add("[ОШИБКА] DisableLastAccess: $($_.Exception.Message)")
+            }
+        }
+        if ($SnapshotData.Fsutil.PSObject.Properties['Disable8dot3'] -and $null -ne $SnapshotData.Fsutil.Disable8dot3) {
+            try {
+                fsutil behavior set disable8dot3 ([int]$SnapshotData.Fsutil.Disable8dot3) | Out-Null
+                $log.Add("[OK] Disable8dot3 = $($SnapshotData.Fsutil.Disable8dot3)")
+            } catch {
+                $log.Add("[ОШИБКА] Disable8dot3: $($_.Exception.Message)")
+            }
+        }
+    }
+
+    if ($all -or ($Categories -contains 'Network')) {
+        if ($SnapshotData.PSObject.Properties['NetworkDns'] -and $SnapshotData.NetworkDns) {
+            foreach ($sd in @($SnapshotData.NetworkDns)) {
+                try {
+                    if ([bool]$sd.IsStatic -and @($sd.ServerAddresses).Count -gt 0) {
+                        Set-DnsClientServerAddress -InterfaceIndex ([int]$sd.InterfaceIndex) -ServerAddresses @($sd.ServerAddresses) -ErrorAction Stop
+                        $log.Add("[OK] DNS ($($sd.InterfaceAlias)) восстановлен: $(@($sd.ServerAddresses) -join ', ')")
+                    } else {
+                        Set-DnsClientServerAddress -InterfaceIndex ([int]$sd.InterfaceIndex) -ResetServerAddresses -ErrorAction Stop
+                        $log.Add("[OK] DNS ($($sd.InterfaceAlias)) сброшен на DHCP")
+                    }
+                } catch {
+                    $log.Add("[ОШИБКА] DNS ($($sd.InterfaceAlias)): $($_.Exception.Message)")
+                }
             }
         }
     }
